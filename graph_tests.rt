@@ -1,0 +1,45 @@
+#![dialect(Rust)]
+mod rattlegrapg;
+use rattlegrapg::{Graph, Step};
+
+fn increment(n: &mut usize) -> Step {
+    *n += 1;
+    if *n < 3 { Step::Next("again") } else { Step::Next("ready") }
+}
+fn done(_: &mut usize) -> Step { Step::Done }
+fn fail(_: &mut usize) -> Step { Step::Fail("provider unavailable") }
+fn repeat(_: &mut usize) -> Step { Step::Next("repeat") }
+
+fn main() {
+    let mut g = Graph::<usize>::new();
+    let mut n: usize = 0;
+    assert!(g.run("absent", &mut n, 10).unwrap_err() == "unknown start");
+    assert!(g.add_agent("", done).is_err());
+    g.add_agent("inc", increment).unwrap();
+    g.add_agent("finish", done).unwrap();
+    g.add_agent("bad", fail).unwrap();
+    g.add_agent("loop", repeat).unwrap();
+    assert!(g.add_agent("inc", done).is_err());
+    assert!(g.connect("wrong", "x", "inc").is_err());
+    assert!(g.connect("inc", "x", "wrong").is_err());
+    assert!(g.connect("inc", "", "finish").is_err());
+    assert!(g.run("inc", &mut n, 1).unwrap_err() == "unconnected output");
+    assert!(n == 1);
+    g.connect("inc", "again", "inc").unwrap();
+    g.connect("inc", "ready", "finish").unwrap();
+    g.connect("loop", "repeat", "loop").unwrap();
+    assert!(g.connect("inc", "again", "finish").is_err());
+    assert!(g.run("bad", &mut n, 1).unwrap_err() == "provider unavailable");
+    assert!(g.run("loop", &mut n, 5).unwrap_err() == "step limit reached");
+    n = 0;
+    assert!(g.run("inc", &mut n, 0).is_err());
+    assert!(n == 0);
+    let trace = g.run("inc", &mut n, 4).unwrap();
+    assert!(trace.len() == 4);
+    assert!(trace[0] == "inc" && trace[1] == "inc" && trace[2] == "inc" && trace[3] == "finish");
+    assert!(n == 3);
+    let mut other: usize = 2;
+    assert!(g.run("inc", &mut other, 2).unwrap().len() == 2);
+    assert!(other == 3);
+    println!("PASS registration, handoffs, branching, cycles, limits, errors and reuse");
+}

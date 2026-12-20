@@ -1,0 +1,88 @@
+//! RattleGraph. Import with mod rattlegrapg; in a Rattle Rust-dialect crate.
+//! All workflow data belongs to the caller. No model or platform dependencies.
+
+/// A handler chooses an output label. Only the graph can resolve it to a node.
+pub enum Step {
+    Next(&'static str),
+    Done,
+    Fail(&'static str),
+}
+
+struct Node<S> {
+    name: &'static str,
+    call: fn(&mut S) -> Step,
+}
+
+struct Edge {
+    from: &'static str,
+    label: &'static str,
+    to: &'static str,
+}
+
+/// Register agents once, then reuse the graph with different state instances.
+pub struct Graph<S> {
+    nodes: Vec<Node<S>>,
+    edges: Vec<Edge>,
+}
+
+impl<S> Graph<S> {
+    pub fn new() -> Self {
+        Graph { nodes: Vec::new(), edges: Vec::new() }
+    }
+
+    fn find(&self, name: &str) -> Option<&Node<S>> {
+        for node in &self.nodes {
+            if node.name == name { return Some(node); }
+        }
+        None
+    }
+
+    fn target(&self, from: &str, label: &str) -> Option<&'static str> {
+        for edge in &self.edges {
+            if edge.from == from && edge.label == label { return Some(edge.to); }
+        }
+        None
+    }
+
+    pub fn add_agent(&mut self, name: &'static str, call: fn(&mut S) -> Step)
+        -> Result<(), &'static str>
+    {
+        if name.is_empty() { return Err("empty agent name"); }
+        if self.find(name).is_some() { return Err("duplicate agent"); }
+        self.nodes.push(Node { name, call });
+        Ok(())
+    }
+
+    /// Add nodes before edges. A given output has exactly one destination.
+    pub fn connect(&mut self, from: &'static str, label: &'static str, to: &'static str)
+        -> Result<(), &'static str>
+    {
+        if self.find(from).is_none() { return Err("unknown source"); }
+        if self.find(to).is_none() { return Err("unknown destination"); }
+        if label.is_empty() { return Err("empty route label"); }
+        if self.target(from, label).is_some() { return Err("duplicate route"); }
+        self.edges.push(Edge { from, label, to });
+        Ok(())
+    }
+
+    /// Executes sequentially. State changes remain visible even on error.
+    /// Returns the ordered agent names. Every invocation consumes one step.
+    pub fn run(&self, start: &str, state: &mut S, max_steps: usize)
+        -> Result<Vec<&'static str>, &'static str>
+    {
+        let mut trace = Vec::new();
+        let mut node = self.find(start).ok_or("unknown start")?;
+        while trace.len() < max_steps {
+            trace.push(node.name);
+            match (node.call)(state) {
+                Step::Done => return Ok(trace),
+                Step::Fail(reason) => return Err(reason),
+                Step::Next(label) => {
+                    let next = self.target(node.name, label).ok_or("unconnected output")?;
+                    node = self.find(next).ok_or("unknown destination")?;
+                }
+            }
+        }
+        Err("step limit reached")
+    }
+}

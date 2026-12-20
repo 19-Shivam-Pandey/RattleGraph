@@ -1,0 +1,39 @@
+#![dialect(Rust)]
+mod rattlegrapg;
+use rattlegrapg::{Graph, Step};
+
+// A consumer owns the data type and every handler. No model required.
+struct Task { subject: String, message: String }
+
+fn writer(task: &mut Task) -> Step {
+    task.message = format!("Draft about {}", task.subject);
+    Step::Next("check")
+}
+
+fn reviewer(task: &mut Task) -> Step {
+    if task.message.is_empty() { return Step::Fail("empty draft"); }
+    if task.subject.is_empty() { return Step::Next("missing"); }
+    task.message.push_str(" [reviewed]");
+    Step::Done
+}
+
+fn clarify(task: &mut Task) -> Step {
+    task.message = String::from("Which subject should I cover?");
+    Step::Done
+}
+
+fn main() {
+    let mut graph = Graph::<Task>::new();
+    graph.add_agent("writer", writer).unwrap();
+    graph.add_agent("reviewer", reviewer).unwrap();
+    graph.add_agent("clarify", clarify).unwrap();
+    graph.connect("writer", "check", "reviewer").unwrap();
+    graph.connect("reviewer", "missing", "clarify").unwrap();
+
+    for subject in ["energy storage", ""] {
+        let mut task = Task { subject: String::from(subject), message: String::new() };
+        let trace = graph.run("writer", &mut task, 3).unwrap();
+        for name in trace { print!("{} -> ", name); }
+        println!("{}", task.message);
+    }
+}

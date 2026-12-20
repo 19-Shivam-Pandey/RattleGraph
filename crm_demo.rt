@@ -1,0 +1,170 @@
+// rattlegrapg.rt | small tool-calling loop for Rattle, using its Rust dialect.
+// The planner picks a tool. The agent checks it against the current state.
+// No subprocess, network, credentials, customer data or message sending.
+#![dialect(Rust)]
+
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+// A new agent implements these three operations. A planner never receives
+// direct access to mutable state or an unrestricted command interpreter.
+trait Agent {
+    fn choose(&self) -> &'static str;
+    fn call(&mut self, tool: &str) -> bool;
+    fn finished(&self) -> bool;
+}
+
+fn run<A: Agent>(agent: &mut A, external: bool, llm: bool, budget: usize) -> bool {
+    let mut turns = 0;
+    while turns < budget {
+        let mut line = String::new();
+        // The score is deterministic. Only the second decision needs inference.
+        let ask_model = llm && agent.choose() != "score";
+        let tool = if ask_model {
+            println!("MODEL Should a human review this customer message? Answer yes for complaints, cancellations, requests for human assistance or refusals. Answer no for interested customers asking about a demo or a product.");
+            let _ = io::stdout().lock().flush();
+            match io::stdin().read_line(&mut line) {
+                Ok(0) => return false,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+            // The host can request review. It cannot choose an arbitrary tool.
+            if line.as_str().trim() == "no" { agent.choose() } else { "review" }
+        } else if external {
+            println!("READY");
+            let _ = io::stdout().lock().flush();
+            match io::stdin().read_line(&mut line) {
+                Ok(0) => return false,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+            line.as_str().trim()
+        } else {
+            agent.choose()
+        };
+        turns += 1;
+        println!("CALL {} {}", turns, tool);
+        if !agent.call(tool) {
+            println!("REJECT unknown or out-of-order tool");
+        }
+        if agent.finished() {
+            return true;
+        }
+    }
+    println!("STOP turn limit reached");
+    false
+}
+
+// The six input flags represent facts extracted from a lead. Hot is true
+// if the original CRM found a keyword in either notes or interest.
+struct Lead {
+    email: bool,
+    phone: bool,
+    company: bool,
+    interest: bool,
+    budget: bool,
+    hot: bool,
+}
+
+impl Lead {
+    fn score(&self) -> u32 {
+        let mut points = 0;
+        if self.email { points += 10; }
+        if self.phone { points += 15; }
+        if self.company { points += 10; }
+        if self.interest { points += 25; }
+        if self.budget { points += 20; }
+        if self.hot { points += 20; }
+        points
+    }
+
+    fn next_action(&self, score: u32) -> &'static str {
+        if !self.phone && !self.email { return "ask_contact"; }
+        if !self.interest { return "ask_interest"; }
+        if score >= 70 { return "draft_demo"; }
+        if !self.budget { return "ask_budget"; }
+        "draft_followup"
+    }
+}
+
+struct Crm {
+    lead: Lead,
+    score: Option<u32>,
+    done: bool,
+}
+
+impl Agent for Crm {
+    fn choose(&self) -> &'static str {
+        match self.score {
+            None => "score",
+            Some(n) => self.lead.next_action(n),
+        }
+    }
+
+    fn call(&mut self, tool: &str) -> bool {
+        if self.done { return false; }
+        if tool == "score" && self.score.is_none() {
+            let n = self.lead.score();
+            self.score = Some(n);
+            println!("RESULT score={}/100", n);
+            println!("NEXT {} or review", self.choose());
+            return true;
+        }
+        if self.score.is_none() { return false; }
+        if tool == "review" {
+            println!("FINAL Hold for a human review. No draft created.");
+        } else if tool != self.choose() {
+            return false;
+        } else if tool == "ask_contact" {
+            println!("FINAL Ask for a preferred email address or phone number.");
+        } else if tool == "ask_interest" {
+            println!("FINAL What would you like to automate?");
+        } else if tool == "ask_budget" {
+            println!("FINAL What budget range should we plan around?");
+        } else if tool == "draft_demo" {
+            println!("FINAL Draft only | Thanks for your interest. What time works for a short demo?");
+        } else if tool == "draft_followup" {
+            println!("FINAL Draft only | Thanks for sharing your budget. Which feature matters most?");
+        } else {
+            return false;
+        }
+        self.done = true;
+        true
+    }
+
+    fn finished(&self) -> bool { self.done }
+}
+
+fn main() -> ExitCode {
+    let mut lead = Lead { email: false, phone: false, company: false,
+        interest: false, budget: false, hot: false };
+    let mut external = false;
+    let mut llm = false;
+    let mut args = std::env::args();
+    let _ = args.next();
+    for arg in args {
+        let key = arg.as_str();
+        if key == "email" { lead.email = true; }
+        else if key == "phone" { lead.phone = true; }
+        else if key == "company" { lead.company = true; }
+        else if key == "interest" { lead.interest = true; }
+        else if key == "budget" { lead.budget = true; }
+        else if key == "hot" { lead.hot = true; }
+        else if key == "--stdio" { external = true; }
+        else if key == "--llm" { llm = true; }
+        else if key == "--help" {
+            println!("rattlegrapg [email] [phone] [company] [interest] [budget] [hot] [--stdio | --llm]");
+            println!("Use flags for known facts. No flags means an empty lead.");
+            println!("With --stdio, send score first, then a NEXT tool. Four turns maximum.");
+            println!("With --llm, the local model host answers the MODEL question with yes or no.");
+            return ExitCode::SUCCESS;
+        } else {
+            eprintln!("Unknown flag. Use --help for accepted inputs.");
+            return ExitCode::FAILURE;
+        }
+    }
+    if llm && external { return ExitCode::FAILURE; }
+    let mut agent = Crm { lead, score: None, done: false };
+    println!("NEXT score");
+    if run(&mut agent, external, llm, 4) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}

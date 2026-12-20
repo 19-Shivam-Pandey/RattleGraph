@@ -1,0 +1,48 @@
+#![dialect(Rust)]
+mod rattlegrapg;
+mod rattlellm;
+use rattlegrapg::{Graph, Step};
+use rattlellm::complete;
+
+// Integration test. Each handler calls the optional adapter independently.
+struct Document { subject: String, draft: String, title: String }
+
+fn write(doc: &mut Document) -> Step {
+    let prompt = format!("Write one short factual sentence about {}.", doc.subject);
+    match complete(prompt.as_str()) {
+        Ok(text) => {
+            doc.draft = text;
+            Step::Next("written")
+        }
+        Err(e) => Step::Fail(e),
+    }
+}
+
+fn title(doc: &mut Document) -> Step {
+    let prompt = format!("Give a short title for this sentence. Output only the title. Text: {}", doc.draft);
+    match complete(prompt.as_str()) {
+        Ok(text) => {
+            doc.title = text;
+            Step::Done
+        }
+        Err(e) => Step::Fail(e),
+    }
+}
+
+fn main() {
+    assert!(complete("").is_err());
+    assert!(complete("one\ntwo").is_err());
+    let mut g = Graph::<Document>::new();
+    g.add_agent("write", write).unwrap();
+    g.add_agent("title", title).unwrap();
+    g.connect("write", "written", "title").unwrap();
+
+    let mut doc = Document {
+        subject: String::from("solar energy"), draft: String::new(), title: String::new(),
+    };
+    let trace = g.run("write", &mut doc, 2).unwrap();
+    assert!(trace.len() == 2 && trace[0] == "write" && trace[1] == "title");
+    assert!(!doc.title.is_empty() && !doc.draft.is_empty());
+    println!("Title: {}", doc.title);
+    println!("Text: {}", doc.draft);
+}

@@ -1,0 +1,19 @@
+# Local inference assets and build products
+local-llm/
+*.gguf
+*.exe
+*.dll
+*.bin
+*.zip
+*.tar.gz
+.cache/
+target/
+bazel-*
+# Local configuration
+.env
+.env.*
+*.pem
+*.key
+*.log
+.vscode/
+.idea/

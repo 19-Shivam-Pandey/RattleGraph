@@ -1,0 +1,24 @@
+//! Optional line protocol for a local or user-supplied model adapter.
+//! The host reads "MODEL <prompt>" and writes a nonempty response line.
+//! Use a single-line prompt. The host closes stdin on inference failure.
+use std::io::{self, Write};
+
+pub fn complete(prompt: &str) -> Result<String, &'static str> {
+    if prompt.trim().is_empty() { return Err("empty prompt"); }
+    if prompt.len() > 1500 { return Err("prompt too long"); }
+    for byte in prompt.as_bytes() {
+        if *byte < 32 { return Err("expected single-line prompt"); }
+    }
+    println!("MODEL {}", prompt);
+    let _ = io::stdout().lock().flush();
+    let mut reply = String::new();
+    match io::stdin().read_line(&mut reply) {
+        Ok(0) => Err("model host disconnected"),
+        Err(_) => Err("could not read model response"),
+        Ok(_) => {
+            let text = reply.as_str().trim();
+            if text.is_empty() { return Err("empty model response"); }
+            Ok(String::from(text))
+        }
+    }
+}
